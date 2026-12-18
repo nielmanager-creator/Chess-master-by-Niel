@@ -12,6 +12,9 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>Grandmaster Chess 3D · LEONILO R GALO™</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="./firebase-config.js"></script>
 <style>
   :root {
     --bg: #120f0d;
@@ -1350,6 +1353,23 @@
       </div>
     </div>
 
+    <div class="room-box" id="globalServerBox">
+      <div class="sec-label" style="display:flex;justify-content:space-between;align-items:center;">
+        <span>Global Online Server (Firebase RTDB)</span>
+        <span id="fbStatusBadge" style="font-size:10px;color:#fbbf24;">Not Configured</span>
+      </div>
+      <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:7px;">
+        Connect your free Firebase Realtime Database URL so players on <strong>any phone or country</strong> can match live and compete on the global country leaderboard.
+      </div>
+      <div class="online-row">
+        <input id="fbUrlInput" type="url" placeholder="https://your-project-default-rtdb.firebaseio.com" style="font-family:inherit;letter-spacing:0;text-transform:none;font-size:12px;" />
+        <button id="btnSaveFbUrl" class="primary">Connect</button>
+      </div>
+      <div style="font-size:10.5px;color:var(--text-muted);margin-top:5px;" id="fbHelpNote">
+        Or set it permanently in <code>firebase-config.js</code> on GitHub.
+      </div>
+    </div>
+
     <div class="room-box" style="margin-bottom:0;">
       <div class="sec-label">Offline Modes (No Internet Required)</div>
       <div class="grid-2" style="margin-top:6px;">
@@ -2648,7 +2668,9 @@
     else if (move.capture) playSound('capture');
     else playSound('move');
 
-    if (!fromRemote && onlineState.active && onlineState.isLiveTwoTab && roomChannel) {
+    if (!fromRemote && onlineState.active && onlineState.isFirebaseLive && fbRoomRef) {
+      fbRoomRef.child('moves').push({ by: onlineState.myColor, fr: move.fr, fc: move.fc, tr: move.tr, tc: move.tc, promo: move.promo || null, ts: Date.now() }).catch(() => {});
+    } else if (!fromRemote && onlineState.active && onlineState.isLiveTwoTab && roomChannel) {
       roomChannel.postMessage({ type: 'move', fr: move.fr, fc: move.fc, tr: move.tr, tc: move.tc, promo: move.promo || null });
     }
 
@@ -3148,6 +3170,7 @@
     currentUser.history = currentUser.history.slice(0, 12);
 
     persistCurrentUser();
+    syncMyProfileToCloud();
     updateProfilePill();
     showToast(leveledUp ? `🎉 Level Up! Lv.${currentUser.level} (+${xpGain} XP)` : `+${xpGain} XP earned!`);
   }
@@ -3222,9 +3245,11 @@
       thead.innerHTML = '<tr><th>#</th><th>Country</th><th>Avg Rating</th><th>Players</th><th>Wins</th></tr>';
       const rows = COUNTRIES.map(c => {
         const isMine = currentUser && currentUser.country === c.code;
-        const players = c.basePlayers + (isMine ? 1 : 0);
-        const wins = c.baseWins + (isMine ? currentUser.wins : 0);
-        const rating = c.baseRating + (isMine ? Math.round((currentUser.rating - 1200) * 0.08) : 0);
+        const cloudInC = globalPlayersCache.filter(gp => gp.country === c.code);
+        const cloudWins = cloudInC.reduce((acc, p) => acc + (p.wins || 0), 0);
+        const players = c.basePlayers + cloudInC.length + (isMine ? 1 : 0);
+        const wins = c.baseWins + cloudWins + (isMine ? currentUser.wins : 0);
+        const rating = c.baseRating + (isMine ? Math.round((currentUser.rating - 1200) * 0.08) : 0) + (cloudInC.length ? Math.round(cloudInC.reduce((a,p)=>a+(p.rating-1200),0)/(cloudInC.length*15)) : 0);
         return { ...c, players, wins, rating, isMine };
       }).sort((a, b) => b.rating - a.rating);
 
@@ -3241,7 +3266,12 @@
       const filterCode = document.getElementById('lbCountryFilter').value;
       thead.innerHTML = '<tr><th>#</th><th>Player</th><th>Lv</th><th>Rating</th><th>W-L</th></tr>';
 
-      const list = SEED_PLAYERS.map(p => ({ ...p, isMe: false }));
+      const merged = [...SEED_PLAYERS];
+      globalPlayersCache.forEach(gp => {
+        if (currentUser && gp.name.toLowerCase() === currentUser.username.toLowerCase() && gp.country === currentUser.country) return;
+        if (!merged.some(m => m.name.toLowerCase() === gp.name.toLowerCase() && m.country === gp.country)) merged.push(gp);
+      });
+      const list = merged.map(p => ({ ...p, isMe: false }));
       if (currentUser) {
         list.push({
           name: currentUser.username,
@@ -3342,6 +3372,7 @@
   }
 
   function leaveOnlineRoom() {
+    detachFirebaseRoom();
     closeRoomChannel();
     onlineState.active = false;
     onlineState.roomCode = null;
@@ -3445,11 +3476,11 @@
     // Online Lobby Modal
     document.getElementById('btnOnlineLobby').addEventListener('click', () => document.getElementById('onlineModal').classList.add('open'));
     document.getElementById('closeOnline').addEventListener('click', () => document.getElementById('onlineModal').classList.remove('open'));
-    document.getElementById('btnCreateRoom').addEventListener('click', () => connectRoom(genRoomCode(), true));
+    document.getElementById('btnCreateRoom').addEventListener('click', () => { const c = genRoomCode(); if (fbConnected) connectFirebaseRoom(c, true); else connectRoom(c, true); });
     document.getElementById('btnJoinRoom').addEventListener('click', () => {
       const code = document.getElementById('joinRoomInput').value.trim().toUpperCase();
       if (code.length < 4) { showToast('Enter a valid 6-char room code.'); return; }
-      connectRoom(code, false);
+      if (fbConnected) connectFirebaseRoom(code, false); else connectRoom(code, false);
     });
     document.getElementById('btnCopyRoom').addEventListener('click', () => {
       const code = onlineState.roomCode || '';
@@ -3459,6 +3490,7 @@
     document.getElementById('btnLeaveRoom').addEventListener('click', () => { leaveOnlineRoom(); showToast('Left online room.'); });
 
     document.getElementById('btnQuickMatch').addEventListener('click', () => {
+      if (fbConnected && startGlobalQuickMatch()) return;
       const opp = SEED_PLAYERS[Math.floor(Math.random() * SEED_PLAYERS.length)];
       const co = getCountryObj(opp.country);
       onlineState = {
@@ -3545,10 +3577,267 @@
     } catch {}
   }
 
+
+  /* =========================================================
+     9. GLOBAL ONLINE MULTIPLAYER & COUNTRY RANKING (FIREBASE RTDB)
+     ========================================================= */
+  let fbApp = null;
+  let fbDb = null;
+  let fbConnected = false;
+  let fbRoomRef = null;
+  let fbQueueRef = null;
+  let fbMovesListener = null;
+  let fbRoomMetaListener = null;
+  let globalPlayersCache = [];
+  let myQueueId = null;
+
+  function getSavedFbUrl() {
+    const fileCfg = (window.GM_CHESS_FIREBASE_CONFIG && window.GM_CHESS_FIREBASE_CONFIG.databaseURL) || '';
+    if (fileCfg && fileCfg.startsWith('https://')) return fileCfg.trim();
+    try {
+      const saved = localStorage.getItem('gm_chess_fb_url_v1') || '';
+      if (saved && saved.startsWith('https://')) return saved.trim();
+    } catch {}
+    return '';
+  }
+
+  function initFirebaseGlobal(customUrl) {
+    const badge = document.getElementById('fbStatusBadge');
+    const urlInput = document.getElementById('fbUrlInput');
+    const dbUrl = (customUrl || getSavedFbUrl()).trim().replace(/\/+$/, '');
+    if (urlInput && dbUrl && !urlInput.value) urlInput.value = dbUrl;
+
+    if (!dbUrl || !dbUrl.startsWith('https://') || typeof firebase === 'undefined') {
+      fbConnected = false;
+      if (badge) { badge.textContent = 'Local Mode'; badge.style.color = '#fbbf24'; }
+      return false;
+    }
+
+    try {
+      const baseCfg = window.GM_CHESS_FIREBASE_CONFIG || {};
+      const cfg = { ...baseCfg, databaseURL: dbUrl };
+      if (!fbApp) {
+        fbApp = firebase.apps && firebase.apps.length ? firebase.apps[0] : firebase.initializeApp(cfg);
+      }
+      fbDb = firebase.database(fbApp);
+      fbConnected = true;
+      if (badge) { badge.textContent = '● Live Worldwide'; badge.style.color = '#4ade80'; }
+      try { localStorage.setItem('gm_chess_fb_url_v1', dbUrl); } catch {}
+      subscribeGlobalLeaderboard();
+      syncMyProfileToCloud();
+      updateProfilePill();
+      return true;
+    } catch (e) {
+      fbConnected = false;
+      if (badge) { badge.textContent = 'Connection Error'; badge.style.color = '#f87171'; }
+      return false;
+    }
+  }
+
+  function getPlayerCloudId() {
+    if (!currentUser) return 'guest_' + Math.random().toString(36).slice(2, 8);
+    return (currentUser.username || 'player').toLowerCase().replace(/[^a-z0-9_]/g, '_') + '_' + (currentUser.country || 'PH');
+  }
+
+  function syncMyProfileToCloud() {
+    if (!fbConnected || !fbDb || !currentUser || currentUser.isGuest) return;
+    const id = getPlayerCloudId();
+    fbDb.ref('leaderboard/' + id).set({
+      username: currentUser.username,
+      country: currentUser.country || 'PH',
+      avatar: currentUser.avatar || '♔',
+      rating: currentUser.rating || 1200,
+      level: currentUser.level || 1,
+      wins: currentUser.wins || 0,
+      draws: currentUser.draws || 0,
+      losses: currentUser.losses || 0,
+      updatedAt: Date.now()
+    }).catch(() => {});
+  }
+
+  function subscribeGlobalLeaderboard() {
+    if (!fbConnected || !fbDb) return;
+    fbDb.ref('leaderboard').orderByChild('rating').limitToLast(100).on('value', snap => {
+      const data = snap.val() || {};
+      globalPlayersCache = Object.values(data).map(p => ({
+        name: p.username || 'Player',
+        country: p.country || 'PH',
+        rating: Number(p.rating) || 1200,
+        level: Number(p.level) || 1,
+        wins: Number(p.wins) || 0,
+        losses: Number(p.losses) || 0
+      }));
+      if (document.getElementById('ranksModal').classList.contains('open')) {
+        renderLeaderboard();
+      }
+    }, () => {});
+  }
+
+  function detachFirebaseRoom() {
+    if (fbRoomRef && fbMovesListener) { fbRoomRef.child('moves').off('child_added', fbMovesListener); }
+    if (fbRoomRef && fbRoomMetaListener) { fbRoomRef.off('value', fbRoomMetaListener); }
+    fbMovesListener = null;
+    fbRoomMetaListener = null;
+    fbRoomRef = null;
+    if (fbQueueRef) {
+      fbQueueRef.remove().catch(() => {});
+      fbQueueRef = null;
+    }
+  }
+
+  function connectFirebaseRoom(code, isHost) {
+    detachFirebaseRoom();
+    closeRoomChannel();
+
+    onlineState = {
+      active: true, roomCode: code, myColor: isHost ? 'w' : 'b',
+      opponentName: 'Waiting…', opponentCountry: 'PH', opponentRating: 1200,
+      isLiveTwoTab: true, quickMatchAI: false, isFirebaseLive: true
+    };
+
+    fbRoomRef = fbDb.ref('rooms/' + code);
+    const myInfo = {
+      name: currentUser ? currentUser.username : 'Guest',
+      country: currentUser ? currentUser.country : 'PH',
+      rating: currentUser ? currentUser.rating : 1200
+    };
+
+    if (isHost) {
+      fbRoomRef.set({
+        host: myInfo,
+        guest: null,
+        status: 'waiting',
+        createdAt: Date.now()
+      }).catch(() => {});
+    } else {
+      fbRoomRef.child('guest').set(myInfo).catch(() => {});
+      fbRoomRef.child('status').set('playing').catch(() => {});
+    }
+
+    let remoteMoveCount = 0;
+    fbMovesListener = fbRoomRef.child('moves').on('child_added', snap => {
+      const m = snap.val();
+      if (!m) return;
+      if (m.by === onlineState.myColor) { remoteMoveCount++; return; }
+      const leg = getLegalMoves(state).find(mv =>
+        mv.fr === m.fr && mv.fc === m.fc && mv.tr === m.tr && mv.tc === m.tc && (mv.promo || null) === (m.promo || null)
+      );
+      if (leg) {
+        remoteMoveCount++;
+        executeMove(leg, true);
+      }
+    });
+
+    let started = false;
+    fbRoomMetaListener = fbRoomRef.on('value', snap => {
+      const data = snap.val();
+      if (!data) return;
+      if (data.resignedBy && data.resignedBy !== onlineState.myColor && !gameOver) {
+        const w = enemy(data.resignedBy) === 'w' ? 'White' : 'Black';
+        endGame('Opponent Resigned', `${w} wins by resignation.`, enemy(data.resignedBy) === 'w' ? '1-0' : '0-1');
+      }
+      if (isHost && data.guest && !started) {
+        started = true;
+        const co = getCountryObj(data.guest.country);
+        onlineState.opponentName = `${co.flag} ${data.guest.name}`;
+        onlineState.opponentCountry = data.guest.country;
+        onlineState.opponentRating = data.guest.rating;
+        document.getElementById('roomStatusPill').textContent = `● Live vs ${data.guest.name}`;
+        document.getElementById('onlineModal').classList.remove('open');
+        mode = 'pvp';
+        document.getElementById('selectMode').value = 'pvp';
+        startNewGame();
+        setCameraPreset('white');
+        updateProfilePill();
+        showToast(`${co.flag} ${data.guest.name} joined worldwide!`);
+      } else if (!isHost && data.host && !started) {
+        started = true;
+        const co = getCountryObj(data.host.country);
+        onlineState.opponentName = `${co.flag} ${data.host.name}`;
+        onlineState.opponentCountry = data.host.country;
+        onlineState.opponentRating = data.host.rating;
+        document.getElementById('onlineModal').classList.remove('open');
+        mode = 'pvp';
+        document.getElementById('selectMode').value = 'pvp';
+        startNewGame();
+        setCameraPreset('black');
+        updateProfilePill();
+        showToast(`Joined ${co.flag} ${data.host.name}'s global room!`);
+      }
+    });
+
+    document.getElementById('activeRoomArea').style.display = 'block';
+    document.getElementById('roomControlsArea').style.display = 'none';
+    document.getElementById('roomCodeDisplay').textContent = code;
+    document.getElementById('roomStatusPill').textContent = isHost ? '● Global Room Ready — share code!' : '● Joining global room…';
+    updateProfilePill();
+  }
+
+  function startGlobalQuickMatch() {
+    if (!fbConnected || !fbDb) return false;
+    detachFirebaseRoom();
+    const myId = getPlayerCloudId() + '_' + Math.floor(Math.random() * 999);
+    myQueueId = myId;
+    const queueNode = fbDb.ref('queue');
+    queueNode.once('value', snap => {
+      const q = snap.val() || {};
+      const waitingKey = Object.keys(q).find(k => k !== myId && q[k] && !q[k].roomCode && (Date.now() - (q[k].ts || 0) < 90000));
+      if (waitingKey) {
+        const code = genRoomCode();
+        queueNode.child(waitingKey).update({ roomCode: code, role: 'host' }).catch(() => {});
+        connectFirebaseRoom(code, false);
+        showToast('Global opponent found! Connecting…');
+      } else {
+        fbQueueRef = queueNode.child(myId);
+        fbQueueRef.set({
+          name: currentUser ? currentUser.username : 'Guest',
+          country: currentUser ? currentUser.country : 'PH',
+          rating: currentUser ? currentUser.rating : 1200,
+          ts: Date.now()
+        }).catch(() => {});
+        document.getElementById('activeRoomArea').style.display = 'block';
+        document.getElementById('roomControlsArea').style.display = 'none';
+        document.getElementById('roomCodeDisplay').textContent = 'QUEUE';
+        document.getElementById('roomStatusPill').textContent = '● Searching worldwide for opponent…';
+        fbQueueRef.on('value', s => {
+          const val = s.val();
+          if (val && val.roomCode) {
+            fbQueueRef.off();
+            fbQueueRef.remove().catch(() => {});
+            fbQueueRef = null;
+            connectFirebaseRoom(val.roomCode, true);
+            showToast('Global opponent matched!');
+          }
+        });
+      }
+    }).catch(() => {});
+    return true;
+  }
+
+  function wireGlobalControls() {
+    const saveBtn = document.getElementById('btnSaveFbUrl');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', () => {
+        const val = document.getElementById('fbUrlInput').value.trim();
+        if (!val.startsWith('https://')) {
+          showToast('Enter a valid https:// Firebase RTDB URL');
+          return;
+        }
+        if (initFirebaseGlobal(val)) {
+          showToast('Connected to global Firebase server!');
+        } else {
+          showToast('Could not connect. Check database URL.');
+        }
+      });
+    }
+    initFirebaseGlobal();
+  }
+
   // Boot
   window.addEventListener('load', () => {
     applyTheme('walnut');
     initAuthAndModalsUI();
+    wireGlobalControls();
     startNewGame();
     requestAnimationFrame(animate);
   });

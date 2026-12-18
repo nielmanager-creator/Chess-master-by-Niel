@@ -1,0 +1,32 @@
+{
+  "rules": {
+    "rooms": {
+      "$roomCode": {
+        ".read": true,
+        ".write": true,
+        "moves": {
+          "$idx": {
+            ".validate": "newData.hasChildren(['fr','fc','tr','tc'])"
+          }
+        }
+      }
+    },
+    "queue": {
+      "$playerId": {
+        ".read": true,
+        ".write": true
+      }
+    },
+    "leaderboard": {
+      ".read": true,
+      ".indexOn": [
+        "rating",
+        "country"
+      ],
+      "$playerId": {
+        ".write": true,
+        ".validate": "newData.hasChildren(['username','country','rating','level'])"
+      }
+    }
+  }
+}

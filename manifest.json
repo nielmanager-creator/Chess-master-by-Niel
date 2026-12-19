@@ -1,8 +1,9 @@
 {
+  "id": "./index.html",
   "name": "Grandmaster Chess 3D \u2014 LEONILO R GALO\u2122",
   "short_name": "Chess 3D",
   "description": "Complete FIDE 3D Chess Game with PvP, AI, Login & Level Progress, Country Rankings, Offline & Online Play. Trademark LEONILO R GALO\u2122.",
-  "start_url": "./",
+  "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",

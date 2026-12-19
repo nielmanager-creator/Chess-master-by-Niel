@@ -1273,6 +1273,7 @@
     <div class="auth-divider">OR</div>
     <div class="auth-guest-row">
       <button type="button" id="btnPlayGuest">Play Offline as Guest</button>
+      <button type="button" id="btnInstallApp" style="display:none;margin-top:8px;" class="primary auth-submit">📲 Install App on Device</button>
     </div>
     <div class="conn-note">Works both <strong>Offline</strong> (local PvP / AI) and <strong>Online</strong> (room codes &amp; two-tab live sync). Accounts &amp; progress save locally on this device.</div>
     <div class="auth-tm">LEONILO R GALO™</div>
@@ -3842,6 +3843,33 @@
     requestAnimationFrame(animate);
   });
 })();
+
+
+  // Native Android / Chrome Install Prompt handler
+  let deferredInstallPrompt = null;
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    const b = document.getElementById('btnInstallApp');
+    if (b) b.style.display = 'block';
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    const b = document.getElementById('btnInstallApp');
+    if (b) b.style.display = 'none';
+  });
+  document.addEventListener('DOMContentLoaded', () => {
+    const b = document.getElementById('btnInstallApp');
+    if (b) {
+      b.addEventListener('click', async () => {
+        if (!deferredInstallPrompt) return;
+        deferredInstallPrompt.prompt();
+        await deferredInstallPrompt.userChoice;
+        deferredInstallPrompt = null;
+        b.style.display = 'none';
+      });
+    }
+  });
 
   // Register Service Worker for offline PWA install on GitHub Pages
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
